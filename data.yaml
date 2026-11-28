@@ -1,0 +1,7 @@
+path: C:\Users\HP\OneDrive\Desktop\Library_occupany\yolo_dataset_135
+train: train/images
+val: val/images
+test: test/images
+names:
+  0: person
+  1: belonging

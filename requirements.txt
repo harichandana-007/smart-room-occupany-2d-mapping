@@ -1,0 +1,7 @@
+ultralytics
+opencv-python
+shapely
+streamlit
+numpy
+pandas
+matplotlib

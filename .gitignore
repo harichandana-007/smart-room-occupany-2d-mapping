@@ -1,0 +1,8 @@
+﻿raw_videos/
+dataset_images*/
+dataset_labels*/
+yolo_dataset*/
+runs/
+__pycache__/
+*.db
+.venv/
