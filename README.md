@@ -1,28 +1,37 @@
-# Smart Campus Library & Classroom Occupancy Detection with 2D Spatial Mapping
+# Deep Learning-Based Library Occupancy Monitoring and 2D Floor Mapping
 
-A privacy-preserving, 100% open-source indoor occupancy detection and 2D spatial visualization system built with **YOLOv11**, **OpenCV**, **Shapely**, and **Streamlit**.
+A privacy-preserving, 100% open-source indoor occupancy detection and 2D architectural floor mapping system built with **YOLOv11**, **OpenCV**, and **Streamlit**. 
+
+Designed for university libraries, classrooms, and study spaces, the application processes live webcam feeds, videos, or photos locally on standard CPU hardware—stripping away raw personal imagery to render an anonymized, high-contrast 2D architectural schematic with real-time seat availability.
+
+---
 
 ## Key Features
-- **Custom Two-Class Detection:** Fine-tuned YOLOv11 models detecting human occupants (`person`) and unattended desk items (`belonging`: backpacks, laptops, books, bottles).
-- **Tri-State Seat Classification:** Classifies every seat into **FREE**, **OCCUPIED** (person present), or **HELD** (reserved by unattended belongings).
-- **Hybrid Spatial Routing:**
-  - **Option B (Pre-Calibrated Seat Polygons):** Uses saved `.json` seat templates (`classroom_seats.json`, `library_seats.json`, `atrium_seats.json`) to preserve exact room capacity under perspective occlusion.
-  - **Option A (Zero-Setup Auto-2D Projection):** Projects detected bounding-box contact points directly onto a 2D top-down schematic for uncalibrated corridors or arbitrary photos.
-- **Privacy-by-Design:** Processes frames locally in memory and discards raw imagery immediately after inference.
 
-## 8-Run Ablation Study Highlights (Unseen Holdout Test Set)
-| Run ID | Model & Configuration | Frames | ImgSz | Test Precision | Test Recall | Test mAP@50 | Speed (ms/frame) |
-| :--- | :--- | :---: | :---: | :---: | :---: | :---: | :---: |
-| **Run_01** | Baseline (`yolo11n`, 25 ep) | 54 | 640 | 55.6% | 58.6% | 57.2% | 71.9 ms |
-| **Run_02** | Resolution Upgrade (`yolo11n`, 1280px) | 54 | 1280 | 72.6% | 58.8% | 66.8% | 319.7 ms |
-| **Run_03** | Cross-Gen (`yolov8n`, 640px) | 54 | 640 | 72.9% | 53.0% | 60.9% | 81.4 ms |
-| **Run_04** | YOLOv8 Small (`yolov8s`, 640px) | 54 | 640 | 58.1% | 64.5% | 61.4% | 214.9 ms |
-| **Run_05** | YOLOv11 Small (`yolo11s`, 640px) | 54 | 640 | 57.4% | 54.0% | 54.5% | 225.9 ms |
-| **Run_06** | Dataset Expansion (`yolo11n`, 15 frames/vid) | 135 | 640 | **84.6%** | 66.2% | 73.8% | **87.6 ms** |
-| **Run_07** | Scale + Data + Aug (`yolo11s`, Mosaic+MixUp) | 135 | 640 | 75.8% | **75.1%** | 77.5% | 203.7 ms |
-| **Run_08** | **Peak Accuracy (`yolo11s`, 960px, Mosaic+MixUp)** | **135** | **960** | **79.9%** | **74.7%** | **80.4%** | **463.8 ms** |
+- **Zero-Calibration 2D Architectural Floor Mapping:** Automatically converts any camera perspective into a clean, black-and-white 2D architectural schematic (via bilateral filtering, adaptive Gaussian thresholding, and Canny edge fusion) without requiring manual per-room polygon setup.
+- **Dual-Stream Detection Pipeline:**
+  - **Custom Fine-Tuned YOLOv11 Detector:** Trained on multi-angle campus recordings to detect seated/standing occupants (`person`) and desk items (`belonging`) with geometric deduplication so a single person is never counted twice.
+  - **Multi-Scale Pyramid Empty Chair Detector:** Scans the full frame (`1280px`) alongside a `3×2` grid of overlapping zoomed tiles (`960px`) to locate distant, back-row, and foreshortened empty chairs across arbitrary camera angles.
+- **Intuitive Visual Occupancy Indicators:** Plots normalized spatial contact points onto the 2D floor schematic using **Blue** contact silhouette icons for occupied seats and **Green** silhouette icons for unoccupied seats, alongside live summary counters.
+- **Privacy-by-Design Edge Processing:** Processes all frames locally in memory and discards raw RGB imagery immediately after inference, with an optional privacy blur toggle on the input preview.
 
-## Quick Start
-```bash
-pip install -r requirements.txt
-streamlit run app.py
+---
+
+## Model Highlights
+
+- **Peak Accuracy Model (`Run_08` — `yolo11s`, 960px, Mosaic+MixUp):** **80.4% mAP@50** | **79.9% Precision** | **74.7% Recall**
+- **Real-Time CPU Model (`Run_06` — `yolo11n`, 640px):** **73.8% mAP@50** | **84.6% Precision** | **87.6 ms/frame**
+
+---
+
+## Project Structure
+
+```text
+├── app.py                        # Main Streamlit dashboard & 2D architectural schematic engine
+├── train.py                      # Single-run YOLOv11 training script
+├── run_8_models.py               # Automated 8-run ablation benchmarking script
+├── experiment_logger.py          # Metrics & epoch-by-epoch CSV/JSON logger
+├── extract_frames.py             # Uniform video frame extractor & negative sampler
+├── generate_all_report_graphs.py # 300-DPI publication chart generator
+├── requirements.txt              # Python dependencies
+└── runs/detect/runs/             # Saved champion model weights (Run_08 & Run_06 best.pt)

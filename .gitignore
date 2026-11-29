@@ -1,8 +1,6 @@
 ﻿raw_videos/
-dataset_images*/
-dataset_labels*/
-yolo_dataset*/
-runs/
+yolo_dataset/
+yolo_dataset_135/
+yolo_dataset_v3/
 __pycache__/
 *.db
-.venv/

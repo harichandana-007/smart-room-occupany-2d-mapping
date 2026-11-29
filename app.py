@@ -12,17 +12,18 @@ from ultralytics import YOLO
 # 1. PAGE CONFIG
 # ---------------------------------------------------------
 st.set_page_config(
-    page_title="Smart Campus Occupancy & 2D Architectural Designer",
+    page_title="Deep Learning-Based Library Occupancy Monitoring & 2D Floor Mapping",
     layout="wide",
     initial_sidebar_state="expanded"
 )
 
 # ---------------------------------------------------------
-# 2. LOAD CUSTOM TRAINED MODEL + HIGH-RES CHAIR DETECTOR
+# 2. LOAD UNIFIED 3-CLASS TRAINED MODEL (RUN_09)
 # ---------------------------------------------------------
 MODEL_OPTIONS = {
-    "Run_08: Best Accuracy (yolo11s, 960px — 80.4% mAP@50)": "runs/detect/runs/exp_08_yolo11s_135f_960px_aug/weights/best.pt",
-    "Run_06: Fast Real-Time (yolo11n, 640px — 84.6% Prec, 87ms)": "runs/detect/runs/exp_06_yolo11n_135f_640px/weights/best.pt"
+    "Run_09: Unified 3-Class (yolo11s, 960px — 83.3% mAP@50)": "runs/detect/runs/detect/runs/exp_09_yolo11s_135f_960px_3class/weights/best.pt",
+    "Run_08: 2-Class High-Res (yolo11s, 960px — 80.4% mAP@50)": "runs/detect/runs/exp_08_yolo11s_135f_960px_aug/weights/best.pt",
+    "Run_06: Fast Real-Time (yolo11n, 640px — 84.6% Prec, 87.6ms)": "runs/detect/runs/exp_06_yolo11n_135f_640px/weights/best.pt"
 }
 
 st.sidebar.title("Control Panel")
@@ -30,33 +31,37 @@ selected_model_label = st.sidebar.selectbox("1. Select Trained Model", list(MODE
 MODEL_PATH = MODEL_OPTIONS[selected_model_label]
 
 @st.cache_resource
-def load_models(custom_path):
-    custom = YOLO(custom_path) if os.path.exists(custom_path) else YOLO("yolo11n.pt")
-    chair_weights = "yolo11s.pt" if os.path.exists("yolo11s.pt") else "yolo11n.pt"
-    chair_detector = YOLO(chair_weights)
-    return custom, chair_detector, os.path.exists(custom_path)
+def load_model(custom_path):
+    exists = os.path.exists(custom_path)
+    return YOLO(custom_path if exists else "yolo11n.pt"), exists
 
-model, chair_model, is_custom = load_models(MODEL_PATH)
+model, is_custom = load_model(MODEL_PATH)
 if is_custom:
     st.sidebar.success("Loaded Custom Trained Weights")
 else:
     st.sidebar.warning("Fallback: Base yolo11n.pt")
 
 # ---------------------------------------------------------
-# 3. MODE & INPUT CONTROLS
+# 3. MODE, CAPACITY & INPUT CONTROLS
 # ---------------------------------------------------------
 show_empty_chairs = st.sidebar.checkbox("2. Mark Detected Empty Chairs (Green Icon)", value=True)
-chair_conf = 0.10
+chair_conf = 0.22
 if show_empty_chairs:
-    chair_conf = st.sidebar.slider("Empty Chair Sensitivity (Lower = More Chairs)", 0.04, 0.40, 0.10, 0.01)
+    chair_conf = st.sidebar.slider("Empty Chair Confidence Threshold", 0.08, 0.55, 0.22, 0.01)
 
-total_capacity = st.sidebar.number_input(
-    "3. Room Seating Capacity",
-    min_value=4,
-    max_value=150,
-    value=32,
-    step=1
+capacity_mode = st.sidebar.radio(
+    "3. Room Capacity Mode",
+    ["Auto-Detected (Occupied + Free)", "Manual Room Capacity"]
 )
+manual_capacity = 32
+if capacity_mode == "Manual Room Capacity":
+    manual_capacity = st.sidebar.number_input(
+        "Enter Total Room Seats",
+        min_value=4,
+        max_value=200,
+        value=32,
+        step=1
+    )
 
 input_type = st.sidebar.radio(
     "4. Input Source",
@@ -68,7 +73,7 @@ selected_source = None
 
 if input_type == "Upload Image / Video":
     uploaded_file = st.sidebar.file_uploader(
-        "Upload Any Classroom, Library, or Study Photo/Video",
+        "Upload Classroom, Library, or Study Photo/Video",
         type=["jpg", "jpeg", "png", "mp4", "avi", "mov"]
     )
 elif input_type == "Saved Project Videos":
@@ -77,6 +82,7 @@ elif input_type == "Saved Project Videos":
 else:
     selected_source = "Webcam (Live)"
 
+st.sidebar.markdown("---")
 conf_thresh = st.sidebar.slider("Person Detection Confidence", 0.15, 0.85, 0.28, 0.05)
 frame_slider = st.sidebar.slider("Scrub Video Frame (%)", 0, 99, 20, 1)
 line_sharpness = st.sidebar.slider("2D Architectural Line Crispness", 1, 5, 4, 1)
@@ -122,7 +128,7 @@ def render_silhouette_icon(cx, cy, radius, grad_id, shadow_color):
     )
 
 # ---------------------------------------------------------
-# 5. GEOMETRY DEDUPLICATION, UNIVERSAL PYRAMID CHAIR DETECTOR & 2D RENDERER
+# 5. GEOMETRY DEDUPLICATION & 2D ARCHITECTURAL SVG RENDERER
 # ---------------------------------------------------------
 def compute_iou(box_a, box_b):
     x1 = max(box_a[0], box_b[0])
@@ -137,7 +143,6 @@ def compute_iou(box_a, box_b):
     return inter / float(a1 + a2 - inter)
 
 def deduplicate_persons(detections):
-    """Prevents one person from being counted twice when head and torso produce overlapping boxes."""
     detections.sort(key=lambda d: d["conf"], reverse=True)
     unique = []
     for det in detections:
@@ -157,8 +162,7 @@ def deduplicate_persons(detections):
             if (inter / float(smaller_area)) > 0.55:
                 is_dup = True
                 break
-            dist = np.hypot(det["cx"] - kept["cx"], det["cy"] - kept["cy"])
-            if dist < min(bw, kw) * 0.45:
+            if np.hypot(det["cx"] - kept["cx"], det["cy"] - kept["cy"]) < min(bw, kw) * 0.45:
                 is_dup = True
                 break
         if not is_dup:
@@ -170,96 +174,17 @@ def is_chair_taken(chair_box, taken_boxes):
     ccx, ccy = (cx1 + cx2) / 2.0, (cy1 + cy2) / 2.0
     c_area = max((cx2 - cx1) * (cy2 - cy1), 1)
     for (tx1, ty1, tx2, ty2) in taken_boxes:
-        pad_x = (tx2 - tx1) * 0.14
-        pad_y = (ty2 - ty1) * 0.14
-        if (tx1 - pad_x) <= ccx <= (tx2 + pad_x) and (ty1 - pad_y) <= ccy <= (ty2 + pad_y):
+        pw, ph = tx2 - tx1, ty2 - ty1
+        exp_x1, exp_x2 = tx1 - pw * 0.12, tx2 + pw * 0.12
+        exp_y1, exp_y2 = ty1 - ph * 0.05, ty2 + ph * 0.32
+        if exp_x1 <= ccx <= exp_x2 and exp_y1 <= ccy <= exp_y2:
             return True
-        ix1, iy1 = max(cx1, tx1), max(cy1, ty1)
-        ix2, iy2 = min(cx2, tx2), min(cy2, ty2)
+        ix1, iy1 = max(cx1, exp_x1), max(cy1, exp_y1)
+        ix2, iy2 = min(cx2, exp_x2), min(cy2, exp_y2)
         inter = max(0, ix2 - ix1) * max(0, iy2 - iy1)
-        if (inter / c_area) > 0.24:
+        if (inter / c_area) > 0.20:
             return True
     return False
-
-def generate_pyramid_tiles(w, h, grid_n, overlap=0.22):
-    """Generates overlapping sliding-window tiles uniformly across the entire image."""
-    tiles = []
-    step_x = w / float(grid_n)
-    step_y = h / float(grid_n)
-    pad_x = step_x * overlap
-    pad_y = step_y * overlap
-    for r in range(grid_n):
-        for c in range(grid_n):
-            x1 = max(int(c * step_x - pad_x), 0)
-            y1 = max(int(r * step_y - pad_y), 0)
-            x2 = min(int((c + 1) * step_x + pad_x), w)
-            y2 = min(int((r + 1) * step_y + pad_y), h)
-            tiles.append((x1, y1, x2, y2))
-    return tiles
-
-def detect_unoccupied_chairs(frame_bgr, taken_boxes, conf_val):
-    """
-    Universal Multi-Scale Sliding Window Detector (SAHI-style Pyramid):
-    - Level 1 (1x1 at 1280px): Detects large foreground seats.
-    - Level 2 (2x2 at 960px): Magnifies all 4 quadrants 2x for mid-distance seats.
-    - Level 3 (3x3 at 960px): Magnifies all 9 sub-regions 3x so tiny chairs in ANY corner
-      or back edge (left, right, or center) are detected without knowing room geometry ahead of time.
-    """
-    h, w = frame_bgr.shape[:2]
-    raw_preds = []
-
-    # Level 1: Full image (1x1)
-    res_full = chair_model(frame_bgr, conf=conf_val, iou=0.45, imgsz=1280, classes=[56, 57], verbose=False)[0]
-    for b in res_full.boxes:
-        x1, y1, x2, y2 = map(int, b.xyxy[0])
-        raw_preds.append((x1, y1, x2, y2, float(b.conf[0])))
-
-    # Level 2 (2x2 quadrants) + Level 3 (3x3 fine sliding windows across every corner/edge)
-    pyramid_tiles = generate_pyramid_tiles(w, h, grid_n=2, overlap=0.20) + generate_pyramid_tiles(w, h, grid_n=3, overlap=0.25)
-
-    for (tx1, ty1, tx2, ty2) in pyramid_tiles:
-        # Skip pure ceiling strip (top 6% of image) to save speed
-        if ty2 < h * 0.08:
-            continue
-        tile = frame_bgr[ty1:ty2, tx1:tx2]
-        if tile.size == 0:
-            continue
-        res_tile = chair_model(tile, conf=conf_val, iou=0.45, imgsz=960, classes=[56, 57], verbose=False)[0]
-        for b in res_tile.boxes:
-            bx1, by1, bx2, by2 = map(int, b.xyxy[0])
-            raw_preds.append((bx1 + tx1, by1 + ty1, bx2 + tx1, by2 + ty1, float(b.conf[0])))
-
-    candidates = []
-    for (x1, y1, x2, y2, conf) in raw_preds:
-        bw, bh = x2 - x1, y2 - y1
-        cy = (y1 + y2) / 2.0
-        if cy < h * 0.08 or bw < 8 or bh < 10:
-            continue
-        if bw > w * 0.25 or bh > h * 0.35:
-            continue
-        aspect = bw / float(max(bh, 1))
-        if aspect < 0.26 or aspect > 2.5:
-            continue
-        candidates.append((x1, y1, x2, y2, conf))
-
-    # Global NMS + center proximity suppression across all 14 multi-scale passes
-    candidates.sort(key=lambda x: x[4], reverse=True)
-    empty_chairs = []
-    for cand in candidates:
-        cbox = cand[:4]
-        if any(compute_iou(cbox, k["box"]) > 0.35 for k in empty_chairs):
-            continue
-        ccx, ccy = (cbox[0] + cbox[2]) / 2.0, (cbox[1] + cbox[3]) / 2.0
-        cbw = max(cbox[2] - cbox[0], 1)
-        if any(np.hypot(ccx - k["cx"], ccy - k["cy"]) < cbw * 0.42 for k in empty_chairs):
-            continue
-        if not is_chair_taken(cbox, taken_boxes):
-            empty_chairs.append({
-                "box": cbox,
-                "cx": ccx,
-                "cy": ccy
-            })
-    return empty_chairs
 
 def build_architectural_2d_svg(frame_bgr, occupied_list, empty_chairs, sharpness=4):
     h, w = frame_bgr.shape[:2]
@@ -288,7 +213,6 @@ def build_architectural_2d_svg(frame_bgr, occupied_list, empty_chairs, sharpness
 
     _, buf = cv2.imencode(".png", bw_canvas)
     bg_b64 = base64.b64encode(buf).decode("utf-8")
-
     icon_r = max(int(w * 0.017), 18)
 
     svg = [
@@ -346,7 +270,7 @@ def get_active_frame():
 
 frame = get_active_frame()
 
-st.title("Smart Library & Classroom Occupancy System")
+st.title("Deep Learning-Based Library Occupancy Monitoring and 2D Floor Mapping")
 st.caption("Crisp 2D black-and-white architectural schematic with Blue (Occupied) and Green (Empty) silhouette icons.")
 
 if frame is None:
@@ -356,32 +280,54 @@ if frame is None:
 annotated_frame = cv2.GaussianBlur(frame, (51, 51), 0) if privacy_mode else frame.copy()
 
 # ---------------------------------------------------------
-# 7. RUN CUSTOM YOLOV11 DETECTOR (WITH DEDUPLICATION) + PYRAMID CHAIR DETECTOR
+# 7. SINGLE-PASS INFERENCE (RUN_09: 0=belonging, 1=empty_chair, 2=person)
 # ---------------------------------------------------------
-infer_size = 960 if "Run_08" in selected_model_label else 640
-results = model(frame, conf=conf_thresh, iou=0.45, imgsz=infer_size, classes=[0], verbose=False)[0]
+is_run09 = "Run_09" in selected_model_label and is_custom
+infer_size = 960 if ("Run_09" in selected_model_label or "Run_08" in selected_model_label) else 640
 
-raw_persons = []
+# Run_09 alphabetical class IDs from Roboflow: 0=belonging, 1=empty_chair, 2=person
+# Legacy Run_08/Run_06 class IDs: 0=person, 1=belonging
+target_classes = [1, 2] if is_run09 else [0]
+person_cls_id = 2 if is_run09 else 0
+chair_cls_id = 1 if is_run09 else -1
+
+results = model(
+    frame,
+    conf=min(conf_thresh, chair_conf),
+    iou=0.45,
+    imgsz=infer_size,
+    classes=target_classes,
+    verbose=False
+)[0]
+
+raw_persons, raw_chairs = [], []
 for det in results.boxes:
+    cls_id = int(det.cls[0])
     conf = float(det.conf[0])
     x1, y1, x2, y2 = map(int, det.xyxy[0])
-    raw_persons.append({
-        "box": (x1, y1, x2, y2),
-        "cx": (x1 + x2) / 2.0,
-        "cy": (y1 + y2) / 2.0,
-        "conf": conf
-    })
+    if cls_id == person_cls_id and conf >= conf_thresh:
+        raw_persons.append({
+            "box": (x1, y1, x2, y2),
+            "cx": (x1 + x2) / 2.0,
+            "cy": (y1 + y2) / 2.0,
+            "conf": conf
+        })
+    elif cls_id == chair_cls_id and conf >= chair_conf and show_empty_chairs:
+        raw_chairs.append({
+            "box": (x1, y1, x2, y2),
+            "cx": (x1 + x2) / 2.0,
+            "cy": (y1 + y2) / 2.0,
+            "conf": conf
+        })
 
 occupied_list = deduplicate_persons(raw_persons)
-
 for p in occupied_list:
     x1, y1, x2, y2 = p["box"]
-    conf = p["conf"]
-    cv2.rectangle(annotated_frame, (x1, y1), (x2, y2), (255, 123, 0), 2)
-    cv2.putText(annotated_frame, f"person {conf:.2f}", (x1, max(y1 - 6, 15)), cv2.FONT_HERSHEY_SIMPLEX, 0.5, (255, 123, 0), 2)
+    cv2.rectangle(annotated_frame, (x1, y1), (x2, y2), (255, 100, 0), 2)
+    cv2.putText(annotated_frame, f"person {p['conf']:.2f}", (x1, max(y1 - 6, 15)), cv2.FONT_HERSHEY_SIMPLEX, 0.5, (255, 100, 0), 2)
 
 taken_boxes = [item["box"] for item in occupied_list]
-empty_chairs = detect_unoccupied_chairs(frame, taken_boxes, chair_conf) if show_empty_chairs else []
+empty_chairs = [c for c in raw_chairs if not is_chair_taken(c["box"], taken_boxes)]
 
 for ch in empty_chairs:
     cx1, cy1, cx2, cy2 = ch["box"]
@@ -389,25 +335,38 @@ for ch in empty_chairs:
     cv2.putText(annotated_frame, "free", (cx1, max(cy1 - 5, 14)), cv2.FONT_HERSHEY_SIMPLEX, 0.45, (34, 197, 94), 2)
 
 occ_count = len(occupied_list)
-effective_capacity = max(total_capacity, occ_count)
-free_count = max(effective_capacity - occ_count, 0)
+detected_free_count = len(empty_chairs)
 
-svg_html = build_architectural_2d_svg(frame, occupied_list, empty_chairs, sharpness=line_sharpness)
+if capacity_mode == "Auto-Detected (Occupied + Free)":
+    effective_capacity = occ_count + detected_free_count
+    free_count = detected_free_count
+else:
+    effective_capacity = max(manual_capacity, occ_count)
+    free_count = max(effective_capacity - occ_count, 0)
+
+svg_html = build_architectural_2d_svg(
+    frame, occupied_list, empty_chairs, sharpness=line_sharpness
+)
 
 # ---------------------------------------------------------
-# 8. VERTICAL STACKED FULL-WIDTH DISPLAY (ONE BELOW THE OTHER)
+# 8. SIDE-BY-SIDE TWO-COLUMN DISPLAY
 # ---------------------------------------------------------
-st.subheader("1. Input Camera Feed")
-st.image(cv2.cvtColor(annotated_frame, cv2.COLOR_BGR2RGB), use_container_width=True)
-st.caption("Blue Box: Person" + (" | Green Box: Empty Chair" if show_empty_chairs else ""))
-
-st.divider()
-
-st.subheader("2. Generated 2D Architectural Schematic")
 m1, m2, m3 = st.columns(3)
 m1.metric("Total Capacity", effective_capacity)
 m2.metric("Occupied (Humans)", occ_count)
 m3.metric("Available (Free)", free_count)
 
-st.markdown(svg_html, unsafe_allow_html=True)
-st.caption("Blue Icon: Occupied (Human)" + (" | Green Icon: Empty Chair" if show_empty_chairs else ""))
+st.divider()
+
+col_left, col_right = st.columns(2, gap="medium")
+
+with col_left:
+    st.subheader("1. Input Camera Feed")
+    st.image(cv2.cvtColor(annotated_frame, cv2.COLOR_BGR2RGB), width="stretch")
+    caption_left = "Blue Box: Person" + (" | Green Box: Empty Chair" if show_empty_chairs else "")
+    st.caption(caption_left)
+
+with col_right:
+    st.subheader("2. 2D Architectural Floor Map")
+    st.markdown(svg_html, unsafe_allow_html=True)
+    st.caption("Blue Icon: Occupied (Human)" + (" | Green Icon: Empty Chair" if show_empty_chairs else ""))
